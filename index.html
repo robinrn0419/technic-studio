@@ -763,6 +763,7 @@ button:active:not(:disabled){transform:translateY(.5px) scale(.975)}
   <div class="msg" id="actionmsg"></div>
   <div class="btns" id="joinBtns">
     <button class="ink" id="join">接合</button>
+    <button class="ink" id="align" style="display:none">轉到對齊</button>
     <button id="brace">架斜撐</button>
   </div>
   <div class="btns" id="holeBtns" style="display:none">
@@ -908,7 +909,8 @@ button:active:not(:disabled){transform:translateY(.5px) scale(.975)}
            再點一下放下。滾輪轉零件，F 翻面，Esc 取消。</p></li>
       <li><b>接起來</b>
         <p>滑鼠移到零件上會浮出孔的軸線。孔對孔、銷對孔、銷對銷都能接。
-           選中兩個孔還能生出一根剛好跨越那段距離的斜撐——正版零件做不到的角度。</p></li>
+           選中兩個孔還能生出一根剛好跨越那段距離的斜撐——正版零件做不到的角度。
+           同一組裡要讓另一頭的孔也對上，就點那兩個孔、按「轉到對齊」，它會自己算角度轉過去。</p></li>
       <li><b>輸出列印</b>
         <p>「融合 STL」把整組融成單一封閉模型，接合處不會有破面；
            「分件 STL」則逐件輸出。第一次列印前先產一個公差測試件，量出你印表機的實際孔徑。</p></li>

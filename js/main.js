@@ -339,6 +339,132 @@ function doJoin(){
   applyLink(rB);selPart=rB.id;sel=[];layout();refresh();
   const wj=holeWorld(pA,s0.hole);pulseAt(wj.pos,wj.axis);
 }
+/* ── 第二孔自動轉正 ───────────────────────────────
+   同一個組件裡選兩個孔，按「轉到對齊」：找出兩孔之間那條接合路徑上的接點，
+   精確算出要轉幾度，讓第二個孔剛好轉到第一個孔上（不受旋轉步距取整）。
+   先試只轉一個接點；轉不到再試同時轉兩個平行的接點（例如合起一個三角形）。 */
+// 從零件往上走到最外層，沿途經過的接點（最內層的在前）
+function jointChain(p){
+  const out=[];let o=p.obj;
+  while(o&&o!==world){
+    const q=o.userData.pid?byId(o.userData.pid):null;
+    if(q&&q.link)out.push(q);
+    o=o.parent;}
+  return out;
+}
+// 接點的轉軸（世界座標）：改 link.roll 等於整個子組件繞這條線轉
+function jointLine(j){
+  const host=byId(j.link.hostId);
+  return host?socketWorld(host,j.link.hostSocket):null;
+}
+const _prj=(v,a)=>v.clone().addScaledVector(a,-v.dot(a));
+// u 繞 a 轉到 v 的角度（投影到垂直 a 的平面上量）
+function planeAngle(u,v,a){
+  const pu=_prj(u,a),pv=_prj(v,a);
+  if(pu.lengthSq()<1e-10||pv.lengthSq()<1e-10)return 0;
+  return Math.atan2(a.dot(V3().crossVectors(pu,pv)),pu.dot(pv));
+}
+const _rotAbout=(v,P,a,d)=>v.clone().sub(P).applyAxisAngle(a,d).add(P);
+const _wrap=r=>{r=r%(2*Math.PI);if(r>Math.PI)r-=2*Math.PI;if(r<=-Math.PI)r+=2*Math.PI;return r;};
+// 平面上兩圓交點（圓心 c1、c2 投影到垂直 a 的平面），回傳 0～2 個點
+function circleX(c1,r1,c2,r2,a){
+  const d=_prj(V3().subVectors(c2,c1),a),L=d.length();
+  if(L<1e-6)return [];
+  const x=(L*L+r1*r1-r2*r2)/(2*L),h2=r1*r1-x*x;
+  if(h2<-0.25)return [];                        // 差太多：兩段長度湊不起來
+  const h=Math.sqrt(Math.max(0,h2)),ex=d.multiplyScalar(1/L),ey=V3().crossVectors(a,ex);
+  const base=c1.clone().addScaledVector(ex,x);
+  return h<1e-6?[base]:[base.clone().addScaledVector(ey,h),base.clone().addScaledVector(ey,-h)];
+}
+// 兩孔現在差多少：垂直孔軸方向的偏移、軸向是否平行
+function holeGap(s0,s1){
+  const pA=byId(s0.partId),pB=byId(s1.partId);
+  const a=holeWorld(pA,s0.hole),b=holeWorld(pB,s1.hole);
+  return {off:_prj(V3().subVectors(b.pos,a.pos),a.axis).length(),
+          par:Math.abs(a.axis.dot(b.axis)),
+          axial:Math.abs(V3().subVectors(b.pos,a.pos).dot(a.axis))};
+}
+function setRolls(list){
+  list.forEach(x=>{x.j.link.roll=x.r;});
+  list.forEach(x=>applyLink(x.j));
+  scene.updateMatrixWorld(true);
+}
+function alignTwoHoles(){
+  if(sel.length!==2)return;
+  const s0=sel[0],s1=sel[1];
+  const pA=byId(s0.partId),pB=byId(s1.partId);
+  if(!pA||!pB||rootOf(pA).id!==rootOf(pB).id)return;
+  const cA=jointChain(pA),cB=jointChain(pB);
+  const jA=cA.filter(j=>cB.indexOf(j)<0),jB=cB.filter(j=>cA.indexOf(j)<0);
+  const path=jA.concat(jB);
+  if(!path.length){toast('這兩個孔在同一根零件上，沒有接點可以轉。',true);return;}
+  const wA=holeWorld(pA,s0.hole).pos,wB=holeWorld(pB,s1.hole).pos;
+  const sideOf=j=>jA.indexOf(j)>=0?'A':'B';
+  const cands=[];
+  // 只轉一個接點
+  path.forEach(j=>{
+    const ln=jointLine(j); if(!ln)return;
+    const mv=sideOf(j)==='A'?wA:wB, tg=sideOf(j)==='A'?wB:wA;
+    cands.push([{j:j,d:planeAngle(V3().subVectors(mv,ln.pos),V3().subVectors(tg,ln.pos),ln.axis)}]);
+  });
+  // 同時轉兩個平行的接點
+  for(let i=0;i<path.length;i++)for(let k=i+1;k<path.length;k++){
+    const j1=path[i],j2=path[k],l1=jointLine(j1),l2=jointLine(j2);
+    if(!l1||!l2||Math.abs(l1.axis.dot(l2.axis))<0.999)continue;
+    const a=l1.axis;
+    if(sideOf(j1)!==sideOf(j2)){
+      // 兩邊各轉一個：A 繞 j(A 側) 轉、B 繞 j(B 側) 轉，在交點會合
+      const ja=sideOf(j1)==='A'?j1:j2, jb=ja===j1?j2:j1;
+      const la=jointLine(ja), lb=jointLine(jb);
+      const ra=_prj(V3().subVectors(wA,la.pos),a).length(), rb=_prj(V3().subVectors(wB,lb.pos),a).length();
+      circleX(la.pos,ra,lb.pos,rb,a).forEach(X=>{
+        cands.push([{j:ja,d:planeAngle(V3().subVectors(wA,la.pos),V3().subVectors(X,la.pos),la.axis)},
+                    {j:jb,d:planeAngle(V3().subVectors(wB,lb.pos),V3().subVectors(X,lb.pos),lb.axis)}]);
+      });
+    } else {
+      // 同一側兩個接點串在一起：外層帶著內層一起轉
+      const chain=sideOf(j1)==='A'?cA:cB;
+      const inner=chain.indexOf(j1)<chain.indexOf(j2)?j1:j2, outer=inner===j1?j2:j1;
+      const li=jointLine(inner), lo=jointLine(outer);
+      const mv=sideOf(j1)==='A'?wA:wB, tg=sideOf(j1)==='A'?wB:wA;
+      const d1=_prj(V3().subVectors(li.pos,lo.pos),a).length(), d2=_prj(V3().subVectors(mv,li.pos),a).length();
+      circleX(lo.pos,d1,tg,d2,a).forEach(Pi=>{
+        const dO=planeAngle(V3().subVectors(li.pos,lo.pos),V3().subVectors(Pi,lo.pos),lo.axis);
+        const mv2=_rotAbout(mv,lo.pos,lo.axis,dO), ai=li.axis.clone().applyAxisAngle(lo.axis,dO);
+        cands.push([{j:outer,d:dO},{j:inner,d:planeAngle(V3().subVectors(mv2,Pi),V3().subVectors(tg,Pi),ai)}]);
+      });
+    }
+  }
+  // 逐一實際套用、量結果，再還原；挑「轉的接點最少、轉的角度最小」且對得準的
+  const orig=path.map(j=>({j:j,r:j.link.roll}));
+  let best=null,bestCost=Infinity,closest=Infinity;
+  cands.forEach(c=>{
+    setRolls(c.map(x=>({j:x.j,r:_wrap(x.j.link.roll+x.d)})));
+    const g=holeGap(s0,s1);
+    closest=Math.min(closest,g.off);
+    if(g.off<0.3&&g.par>0.999){
+      const cost=c.length*100+c.reduce((s,x)=>s+Math.abs(_wrap(x.d)),0);
+      if(cost<bestCost){bestCost=cost;best=c.map(x=>({j:x.j,r:x.j.link.roll}));}
+    }
+    setRolls(orig);
+  });
+  if(!best){
+    toast(isFinite(closest)
+      ?'轉不到：兩個孔到接點的距離對不上，最接近還差 '+closest.toFixed(1)+' mm。'
+      :'轉不到：這兩個孔之間的接點轉軸不平行。',true);
+    return;
+  }
+  pushHistory();
+  setRolls(best);
+  selPart=best[0].j.id;sel=[];layout();refresh();
+  const wj=holeWorld(pA,s0.hole);pulseAt(wj.pos,wj.axis);
+  const g=holeGap(s0,s1);
+  const hit=holeHalf(pA,s0.hole)||holeHalf(pB,s1.hole)
+          ||pinBusy.has(pA.id+'#'+s0.hole)||pinBusy.has(pB.id+'#'+s1.hole);
+  toast(hit?'已轉正，第二個孔對齊了。'
+     :g.axial<0.5?'已轉正，但兩個零件疊在同一層，孔會重疊在一起。可以用「翻面」或「換邊」把其中一支換到另一面。'
+     :'已轉正，位置對上了，但兩個孔沿軸向相差 '+g.axial.toFixed(1)+' mm，沒有直接貼在一起。',!hit);
+}
 /* 連續接合：接完之後把選取移到新零件的下一個空孔，
    這樣可以「挑零件→挑零件→挑零件」一路接下去 */
 function selectNextFreeHole(p){
@@ -1271,11 +1397,14 @@ function refresh(){
         (Math.abs(m-Math.round(m))<0.03?'　正版樑接得上':'　只有客製件接得上');
       if(s.off>0.1)txt+='<br><span class="w">兩孔不同平面，差 '+s.off.toFixed(1)+' mm</span>';
       if(s.par<0.99)txt+='<br><span class="w">兩孔軸向不平行</span>';
-      if(same)txt+='<br>同一組件，只能架斜撐';}
+      if(same)txt+='<br>同一組件：按「轉到對齊」讓第二個孔轉過來貼上，或架斜撐';}
     if(anySolid)txt='<span class="w">選到的孔已填實，不能接合。先改回圓孔或十字孔。</span>';
 
     msg.innerHTML=txt;
     el('join').disabled=same||anySolid;
+    el('join').style.display=same?'none':'';
+    el('align').style.display=same?'':'none';
+    el('align').disabled=anySolid;
     el('brace').disabled=anySolid||mA||mB;   // 斜撐要靠孔定位，凸銷不行
   } else if(sel.length===1){
     bar.classList.add('show');
@@ -1355,6 +1484,7 @@ window.addEventListener('keydown',e=>{
   }
 });
 el('join').onclick=doJoin;
+el('align').onclick=alignTwoHoles;
 el('brace').onclick=addBrace;
 el('detach').onclick=()=>{const t=rotTarget();if(t)detach(t.part);};
 el('flip').onclick=()=>{
